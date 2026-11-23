@@ -1,20 +1,17 @@
 #!/usr/bin/env bash
 
-set -Eeuo pipefail
+set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: transcode-dvd.sh INPUT.mkv [OUTPUT.mkv|OUTPUT.mp4]
+Usage: transcode-dvd.sh DVD_SOURCE [OUTPUT.mkv|OUTPUT.mp4]
 
-Transcode a DVD rip to high-quality H.265 video in an MKV container.
-The default output is INPUT.h265.mkv. An .mp4 output selects the MP4 container.
-MP4 uses compatible audio passthrough with AAC fallback; subtitle support is
-limited by the MP4 container and HandBrake.
+Encode a DVD rip, DVD directory, ISO, or disc to 10-bit H.265 (RF 17, slow).
+The default output is INPUT.h265.mkv with selectable subtitles and audio
+passthrough where supported. Use an .mp4 output for MP4 with AAC fallback
+and limited subtitle support.
 
 Optional environment variables:
-  DVD_TRANSCODE_ENCODER         HandBrake video encoder (default: x265)
-  DVD_TRANSCODE_QUALITY         Constant-quality RF value (default: 18; lower is better)
-  DVD_TRANSCODE_PRESET          Encoder speed preset (default: slow)
   DVD_TRANSCODE_AUDIO_LANGS     Comma-separated list of audio languages (default: all)
   DVD_TRANSCODE_SUBTITLE_LANGS  Comma-separated list of subtitle languages (default: all)
   DVD_TRANSCODE_CHAPTERS        Chapter range to transcode (e.g. 1-4)
@@ -22,11 +19,12 @@ Optional environment variables:
 
 Examples:
   transcode-dvd.sh movie.mkv
-  transcode-dvd.sh movie.mkv movie-compressed.mkv
-  DVD_TRANSCODE_QUALITY=20 transcode-dvd.sh movie.mkv
-  DVD_TRANSCODE_AUDIO_LANGS=eng,jpn DVD_TRANSCODE_SUBTITLE_LANGS=eng transcode-dvd.sh movie.mkv
+  transcode-dvd.sh /path/to/dvd_source movie.mkv
+  DVD_TRANSCODE_EXTRA_ARGS='--title 2' transcode-dvd.sh disc.iso episode.mkv
 EOF
 }
+
+die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 if [[ ${1:-} == "-h" || ${1:-} == "--help" ]]; then
     usage
@@ -38,121 +36,62 @@ if (( $# < 1 || $# > 2 )); then
     exit 2
 fi
 
-if ! command -v HandBrakeCLI >/dev/null 2>&1; then
-    echo "Error: HandBrakeCLI is not installed or is not in PATH." >&2
-    exit 1
-fi
+command -v HandBrakeCLI >/dev/null || die 'HandBrakeCLI is required.'
 
 input=$1
-encoder=${DVD_TRANSCODE_ENCODER:-x265}
-quality=${DVD_TRANSCODE_QUALITY:-18}
-encoder_preset=${DVD_TRANSCODE_PRESET:-slow}
-audio_langs=${DVD_TRANSCODE_AUDIO_LANGS:-}
-subtitle_langs=${DVD_TRANSCODE_SUBTITLE_LANGS:-}
-chapters=${DVD_TRANSCODE_CHAPTERS:-}
-
-if [[ ! -f $input ]]; then
-    echo "Error: input is not a file: $input" >&2
-    exit 1
-fi
-
-if [[ ! $quality =~ ^([0-9]+)(\.[0-9]+)?$ ]]; then
-    echo "Error: DVD_TRANSCODE_QUALITY must be a non-negative number." >&2
-    exit 2
-fi
-
-case $encoder in
-    x264*) codec_name=h264 ;;
-    x265*) codec_name=h265 ;;
-    svt_av1*) codec_name=av1 ;;
-    *) codec_name=compressed ;;
-esac
+[[ -f $input || -d $input || -b $input || -c $input ]] || die "Invalid DVD source: $input"
 
 if (( $# == 2 )); then
     output=$2
 else
-    input_dir=$(dirname -- "$input")
     input_name=$(basename -- "$input")
-    input_stem=${input_name%.*}
-    [[ -n $input_stem ]] || input_stem=$input_name
-    output="${input_dir}/${input_stem}.${codec_name}.mkv"
+    stem=${input_name%.*}
+    output=$(dirname -- "$input")/${stem:-$input_name}.h265.mkv
 fi
 
-if [[ -e $output || -L $output ]]; then
-    echo "Error: output already exists: $output" >&2
-    exit 1
-fi
-
+[[ -n ${output##*/} ]] || die "Expected an output file path: $output"
+[[ ! -e $output && ! -L $output ]] || die "Output already exists: $output"
 output_dir=$(dirname -- "$output")
-if [[ ! -d $output_dir ]]; then
-    echo "Error: output directory does not exist: $output_dir" >&2
-    exit 1
-fi
+[[ -d $output_dir ]] || die "Output directory does not exist: $output_dir"
 
 container=av_mkv
 audio_copy_mask=aac,ac3,eac3,truehd,dts,dtshd,mp2,mp3,opus,vorbis,flac,alac,pcm
 audio_fallback=flac16
-case ${output,,} in
-    *.mp4|*.m4v)
+case $output in
+    *.[Mm][Pp]4|*.[Mm]4[Vv])
         container=av_mp4
         audio_copy_mask=aac,ac3,eac3,mp3,alac
         audio_fallback=av_aac
         ;;
 esac
 
-echo "Input:   $input"
-echo "Output:  $output"
-echo "Video:   $encoder, RF $quality, preset $encoder_preset"
-[[ -n $audio_langs ]] && echo "Audio:   languages ($audio_langs)"
-[[ -n $subtitle_langs ]] && echo "Subs:    languages ($subtitle_langs)"
-[[ -n $chapters ]] && echo "Chapters: $chapters"
+work_dir=$(mktemp -d -- "$output_dir/.transcode.XXXXXX")
+temporary=$work_dir/${output##*/}
+trap 'rm -f -- "$temporary"; rmdir -- "$work_dir"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-handbrake_args=(
-    --input "$input"
-    --output "$output"
-    --format "$container"
-    --encoder "$encoder"
-    --encoder-preset "$encoder_preset"
-    --quality "$quality"
-    --vfr
-    --auto-anamorphic
-    --crop-mode none
-    --comb-detect
-    --decomb
+args=(
+    --input "$input" --output "$temporary" --format "$container"
+    --encoder x265_10bit --quality 17 --encoder-preset slow
+    --encopts 'aq-mode=3:sao=0:deblock=-1,-1'
+    --vfr --auto-anamorphic --crop-mode none --comb-detect --decomb
+    --audio-lang-list "${DVD_TRANSCODE_AUDIO_LANGS:-any}" --all-audio
+    --aencoder copy --audio-copy-mask "$audio_copy_mask" --audio-fallback "$audio_fallback" --keep-aname
+    --subtitle-lang-list "${DVD_TRANSCODE_SUBTITLE_LANGS:-any}" --all-subtitles --keep-subname
+    --markers --keep-metadata
 )
-
-if [[ -n $chapters ]]; then
-    handbrake_args+=(--chapters "$chapters")
-fi
-
-if [[ -n $audio_langs ]]; then
-    handbrake_args+=(--audio-lang-list "$audio_langs" --all-audio)
-else
-    handbrake_args+=(--all-audio)
-fi
-
-handbrake_args+=(
-    --aencoder copy
-    --audio-copy-mask "$audio_copy_mask"
-    --audio-fallback "$audio_fallback"
-    --keep-aname
-)
-
-if [[ -n $subtitle_langs ]]; then
-    handbrake_args+=(--subtitle-lang-list "$subtitle_langs" --all-subtitles)
-else
-    handbrake_args+=(--all-subtitles)
-fi
-
-handbrake_args+=(
-    --keep-subname
-    --markers
-    --keep-metadata
-)
-
+[[ $container != av_mkv ]] || args+=(--subtitle-burned=none)
+[[ -z ${DVD_TRANSCODE_CHAPTERS:-} ]] || args+=(--chapters "$DVD_TRANSCODE_CHAPTERS")
 if [[ -n ${DVD_TRANSCODE_EXTRA_ARGS:-} ]]; then
     read -r -a extra_args <<< "$DVD_TRANSCODE_EXTRA_ARGS"
-    handbrake_args+=("${extra_args[@]}")
+    if [[ -n ${extra_args[0]:-} ]]; then
+        args+=("${extra_args[@]}")
+    fi
 fi
 
-HandBrakeCLI "${handbrake_args[@]}"
+printf 'Encoding %s to %s\n' "$input" "$output"
+HandBrakeCLI "${args[@]}"
+[[ -s $temporary ]] || die "HandBrakeCLI did not create a video: $input"
+mv -n -- "$temporary" "$output"
+[[ ! -e $temporary ]] || die "Output already exists: $output"
