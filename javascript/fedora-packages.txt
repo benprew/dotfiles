@@ -1,0 +1,7 @@
+# Use the file name, not "nodejs".  The nodejs package is Node 22.
+# The file name keeps the Node version that is installed now.
+/usr/bin/npm
+pnpm
+# These packages contain the javascript, typescript, and tsx grammars.
+libtree-sitter-javascript
+libtree-sitter-typescript
