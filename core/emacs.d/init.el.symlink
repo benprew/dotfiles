@@ -498,9 +498,13 @@
 ;;; Load post init
 (minimal-emacs-load-user-init "post-init.el")
 
-(if (eq system-type 'darwin)
-    (set-face-font 'default "JetBrains Mono 14")
-  (set-face-font 'default "JetBrains Mono 10"))
+;; Set the family and the height, not the font. When Emacs starts as a daemon,
+;; `set-face-font' does not change the default font for new GUI frames. Then
+;; these frames use the fontconfig "monospace" font (Noto Sans Mono on Fedora).
+;; That font has no italic style, thus italic text shows as upright text.
+(set-face-attribute 'default nil
+                    :family "JetBrains Mono"
+                    :height (if (eq system-type 'darwin) 140 100))
 (put 'downcase-region 'disabled nil)
 
 (provide 'init)
