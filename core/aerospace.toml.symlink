@@ -5,9 +5,10 @@
 # General Settings
 # ----------------------------------------
 
+config-version = 2
 start-at-login = true
-after-login-command = []
 after-startup-command = []
+persistent-workspaces = ['1', '2', '3', '4', '5']
 
 enable-normalization-flatten-containers = true
 enable-normalization-opposite-orientation-for-nested-containers = true
